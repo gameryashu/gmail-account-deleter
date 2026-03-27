@@ -7,16 +7,19 @@ Pipeline:
   3. Scan entire inbox → unique sender domains (gmail_scanner).
   4. Cross-reference each domain against JustDeleteMe (justdeleteme).
   5. Print grouped results to console.
-  6. Open a single Playwright browser, then for each "easy" service:
-       a. Attempt deletion (deletion_engine.process_service).
-       b. Watch for + follow confirmation links (confirmation_watcher).
-  7. Close browser, call logger.write_summary(), print final report.
+  6. Open a single Playwright browser:
+       a. "easy" services      → DOM text-matching deletion
+       b. "medium"/"hard"      → Vision Agent (Claude screenshot analysis)
+       c. "impossible"         → handled by legal_erasure_engine, not Playwright
+  7. For each "submitted" service, watch for confirmation email.
+  8. Close browser, write summary CSV, print final report.
 
 Design constraints kept:
   - Single asyncio.run() at the bottom — no nested event loops.
   - No input() calls anywhere.
   - Credentials loaded exclusively from credentials.json + token.json.
   - Every per-service error is caught and logged; the pipeline never crashes.
+  - ANTHROPIC_API_KEY loaded from .env (python-dotenv) for the vision agent.
 """
 
 import asyncio
@@ -139,31 +142,40 @@ async def _run_pipeline() -> None:
     # 4. Print grouped summary
     _print_matches(matched)
 
-    # 5. Filter to "easy" only for automated deletion
-    easy_services = [
+    # 5. Split services by actionability
+    #    easy       → DOM text-matching (fast, no API cost)
+    #    medium/hard → Vision Agent     (Claude screenshot analysis; requires API key)
+    #    impossible  → skipped here; handled by legal_erasure_engine.py
+    actionable_services = [
         (domain, entry)
         for domain, entry in matched
-        if entry.get("difficulty", "").lower() == "easy"
+        if entry.get("difficulty", "").lower() in ("easy", "medium", "hard")
     ]
 
-    # Log all non-easy matches now so they appear in the CSV
+    # Log impossible accounts now so they appear in the CSV
     for domain, entry in matched:
         diff = entry.get("difficulty", "unknown").lower()
-        if diff not in ("easy",):
-            service_name = entry.get("name", domain)
-            if diff == "impossible":
-                logger.log_result(service_name, domain, diff, "impossible",
-                                  "No deletion option per JustDeleteMe")
-            else:
-                logger.log_result(service_name, domain, diff, "manual_required",
-                                  f"Difficulty '{diff}' — manual action required")
+        service_name = entry.get("name", domain)
+        if diff == "impossible":
+            logger.log_result(
+                service_name, domain, diff, "impossible",
+                "No deletion UI per JustDeleteMe — run legal_erasure_engine.py",
+            )
 
-    if not easy_services:
-        print("  No 'easy' services found. Skipping automated deletion.")
+    if not actionable_services:
+        print("  No actionable services (easy/medium/hard) found. Skipping automated deletion.")
+        print("  → Run 'python legal_erasure_engine.py' for impossible domains.")
         logger.write_summary()
         return
 
-    print(f"[4/6] Starting automated deletion for {len(easy_services)} 'easy' service(s) …")
+    easy_count = sum(
+        1 for _, e in actionable_services if e.get("difficulty", "").lower() == "easy"
+    )
+    vision_count = len(actionable_services) - easy_count
+    print(
+        f"[4/6] Starting automated deletion: "
+        f"{easy_count} easy (DOM) + {vision_count} medium/hard (Vision Agent) …"
+    )
 
     # 6. Open ONE Playwright browser for the entire session
     async with async_playwright() as pw:
@@ -177,16 +189,20 @@ async def _run_pipeline() -> None:
             viewport={"width": 1280, "height": 900},
         )
 
-        for idx, (domain, entry) in enumerate(easy_services):
+        for idx, (domain, entry) in enumerate(actionable_services):
             service_name = entry.get("name", domain)
+            diff = entry.get("difficulty", "").lower()
 
-            if idx > 0:
+            if idx > 0 and diff in ("easy", "medium", "hard"):
                 delay = deletion_engine._BETWEEN_SERVICES_S
                 print(f"\n  ⏳  Rate-limit pause: {delay}s before next service …")
                 await asyncio.sleep(delay)
 
-            print(f"\n[5/6] Deleting [{service_name}] ({idx + 1}/{len(easy_services)}) …")
-
+            mode = "DOM" if diff == "easy" else "Vision"
+            print(
+                f"\n[5/6] [{mode}] Deleting [{service_name}] "
+                f"({idx + 1}/{len(actionable_services)}) …"
+            )
             # Deletion attempt
             try:
                 status = await deletion_engine.process_service(context, domain, entry)

@@ -4,12 +4,17 @@ gmail_auth.py — OAuth2 authentication for Gmail API.
 Scopes:
   - gmail.readonly     (scan inbox)
   - gmail.modify       (mark confirmation emails as read)
+  - gmail.compose      (create draft erasure-request emails)
+  - gmail.send         (send erasure emails directly when --send flag is passed)
 
 First run: opens browser for user consent and saves token.json.
 Subsequent runs: loads and refreshes token from token.json.
+
+NOTE: Both gmail.compose and gmail.send are included so the erasure engine
+can operate in either draft-only mode (default, safe) or auto-send mode
+(activated with --send flag). Drafts are always recommended first.
 """
 
-import os
 from pathlib import Path
 
 from google.auth.transport.requests import Request
@@ -20,6 +25,10 @@ from googleapiclient.discovery import build, Resource
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/gmail.modify",
+    # compose = create/manage drafts
+    "https://www.googleapis.com/auth/gmail.compose",
+    # send = directly send messages (used by --send flag in legal_erasure_engine)
+    "https://www.googleapis.com/auth/gmail.send",
 ]
 
 CREDENTIALS_FILE = Path("credentials.json")

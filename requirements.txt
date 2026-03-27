@@ -4,3 +4,5 @@ google-auth-oauthlib>=1.1.0
 playwright>=1.40.0
 requests>=2.31.0
 python-dotenv>=1.0.0
+# Vision agent uses Anthropic's REST API via `requests` (no SDK needed).
+# Set ANTHROPIC_API_KEY in your .env file to enable the vision agent.
